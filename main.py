@@ -46,36 +46,46 @@ BROADCAST_VARIANTS = [
 FIRST_REPLY = (
     "Привет если ты по поводу того что я написала в чате "
     "то работаю через агентство и менджера если хочешь узнать подробности "
-    "или прайс напиши менджеру мой персональный код 82275 и скажи "
+    "или прайс напиши менджееру мой персональный код 82275 и скажи "
     "что хочешь узнать подробности или оформить заказ менджер:@manager_sweetglamour"
 )
 
-SECOND_REPLY = "Извини я щас занята если"
+SECOND_REPLY = "извини сейчас занята если есть вопросы можешь задать как освобожусь обязательно отвечу!!"
 
 user_reply_count = {}
 is_broadcasting = False
 
 
-# --- АВТООТВЕТЧИК В ЛИЧНЫХ СООБЩЕНИЯХ (задержка 60 секунд) ---
+# --- ИСПРАВЛЕННЫЙ АВТООТВЕТЧИК В ЛИЧНЫХ СООБЩЕНИЯХ ---
 @client.on(events.NewMessage(incoming=True, func=lambda e: e.is_private))
 async def auto_reply(event):
+    # Игнорируем служебные сообщения Telegram и ботов
+    if event.is_automatic_forward or event.sender_id is None:
+        return
+        
+    sender = await event.get_sender()
+    if getattr(sender, 'bot', False):
+        return
+
     sender_id = event.sender_id
     count = user_reply_count.get(sender_id, 0)
     
+    # Если уже ответили 2 раза — больше не отвечаем
     if count >= 2:
         return
 
     if count == 0:
+        # Сразу резервируем статус, чтобы повторные сообщения во время 60с паузы не ломали логику
         user_reply_count[sender_id] = 1
         await asyncio.sleep(60)
         await event.respond(FIRST_REPLY)
-        print(f"[Автоответ 1/2 в ЛС] Отправлен")
+        print(f"[Автоответ 1/2 в ЛС] Отправлен пользователю {sender_id}")
 
     elif count == 1:
         user_reply_count[sender_id] = 2
         await asyncio.sleep(60)
         await event.respond(SECOND_REPLY)
-        print(f"[Автоответ 2/2 в ЛС] Отправлен")
+        print(f"[Автоответ 2/2 в ЛС] Отправлен пользователю {sender_id}")
 
 
 # --- УМНАЯ РАССЫЛКА ПО СЛУЧАЙНЫМ 100 ЧАТАМ ---
