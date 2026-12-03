@@ -8,10 +8,11 @@ from telethon.errors import (
     FloodWaitError,
     UserBannedInChannelError,
     ChatWriteForbiddenError,
-    ChannelPrivateError
+    ChannelPrivateError,
+    SlowModeWaitError,
 )
 
-# --- 1. ПРОСТОЙ ВЕБ-СЕРВЕР ДЛЯ RENDER (aiohttp) ---
+# --- 1. ВЕБ-СЕРВЕР ДЛЯ RENDER (aiohttp) ---
 async def handle(request):
     return web.Response(text="Bot is alive!")
 
@@ -20,160 +21,166 @@ async def start_web_server():
     app.router.add_get("/", handle)
     runner = web.AppRunner(app)
     await runner.setup()
-    
+
     port = int(os.environ.get("PORT", 8080))
-    site = web.TCPSite(runner, '0.0.0.0', port)
+    site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
-    print(f"Веб-сервер успешно запущен на порту {port}")
+    print(f"Веб-сервер запущен на порту {port}")
 
 
 # --- 2. ПОДКЛЮЧЕНИЕ К TELEGRAM ---
-API_ID = 37787095
-API_HASH = '8e8f268ad7ac6229969e7dcf75677b48'
-SESSION_STRING = '1BVtsOHQBuxsu6PoXmwGcF4twEvSvpRLmCQATzgWP5jfYw-naAFtOclSxgsfM3bLQ2-ahVuPDMYUZs1F3M9ABQJ0FJMNVsM7DgQgWsQNa6583zTE9Y7qBsXWjvQs7gxsuYnZOgsVZLAHkljKHRapNu6noDSwYeZkqL0KW68wAoH569nIHDCdllwF_exWbo5TLxtSD3y6UKFZOD-i3HrsCqc_naUUZzeeSUKlI5Bs-DOPE10HFxHzKzctY50uNiU3yr-n01blB9Ir9bvIX8WHRX3W_rL1qdm_DolEJ_k0BTm8N5BBC3iAR8ItM-O1zKngjaw-dfhiokpfyjFQARIaUM_PllvkPSDw='
+API_ID = int(os.environ.get("API_ID", "37787095"))
+API_HASH = os.environ.get("API_HASH", "8e8f268ad7ac6229969e7dcf75677b48")
+SESSION_STRING = os.environ.get(
+    "SESSION_STRING",
+    "1BVtsOHQBuxsu6PoXmwGcF4twEvSvpRLmCQATzgWP5jfYw-naAFtOclSxgsfM3bLQ2-ahVuPDMYUZs1F3M9ABQJ0FJMNVsM7DgQgWsQNa6583zTE9Y7qBsXWjvQs7gxsuYnZOgsVZLAHkljKHRapNu6noDSwYeZkqL0KW68wAoH569nIHDCdllwF_exWbo5TLxtSD3y6UKFZOD-i3HrsCqc_naUUZzeeSUKlI5Bs-DOPE10HFxHzKzctY50uNiU3yr-n01blB9Ir9bvIX8WHRX3W_rL1qdm_DolEJ_k0BTm8N5BBC3iAR8ItM-O1zKngjaw-dfhiokpfyjFQARIaUM_PllvkPSDw=",
+)
 
 client = TelegramClient(StringSession(SESSION_STRING), API_ID, API_HASH)
 
 
-# --- ТЕКСТЫ И ВАРИАНТЫ ДЛЯ РАНДОМИЗАЦИИ ---
+# --- 3. ВАРИАНТЫ ТЕКСТА ДЛЯ БЕЗОПАСНОЙ РАССЫЛКИ ---
 BROADCAST_VARIANTS = [
-    "хочешь провести хорошо время в лс)",
-    "привет, хочешь хорошо провести время? пиши в лс)",
-    "ищешь с кем приятно провести время? жду в лс)",
-    "хочешь отлично провести время в личке?)"
+    (
+        "салам алейкум! подключу/помогу встать на популярную проц площадку\n\n"
+        "❗️траф гембла\n"
+        "❗️ 93-103 курс\n"
+        "❗️ все доказательства на руках\n\n"
+        "воздух, скам и тд — не тратьте свое время."
+    ),
+    (
+        "салам алейкум! подключу и помогу встать на популярную проц площадку\n\n"
+        "❗️ траф гембла\n"
+        "❗️ 93-103 курс\n"
+        "❗️ все доказательства на руках\n\n"
+        "воздух, скам и тд — не тратьте свое время."
+    ),
+    (
+        "салам алейкум! подключу/помогу встать на популярную проц площадку\n\n"
+        "❗️траф гембла \n"
+        "❗️ 93-103 курс \n"
+        "❗️ все доказательства на руках\n\n"
+        "воздух, скам и тд — не тратьте свое время."
+    ),
 ]
 
-FIRST_REPLY = (
-    "Привет если ты по поводу того что я написала в чате "
-    "то работаю через агентство и менджера если хочешь узнать подробности "
-    "или прайс напиши менджееру мой персональный код 82275 и скажи "
-    "что хочешь узнать подробности или оформить заказ менджер:@manager_sweetglamour"
-)
-
-SECOND_REPLY = "извини сейчас занята если есть вопросы можешь задать как освобожусь обязательно отвечу!!"
-
-user_reply_count = {}
 is_broadcasting = False
+stop_requested = False
 
 
-# --- ИСПРАВЛЕННЫЙ АВТООТВЕТЧИК В ЛИЧНЫХ СООБЩЕНИЯХ ---
-@client.on(events.NewMessage(incoming=True, func=lambda e: e.is_private))
-async def auto_reply(event):
-    # Игнорируем служебные сообщения Telegram и ботов
-    if event.is_automatic_forward or event.sender_id is None:
-        return
-        
-    sender = await event.get_sender()
-    if getattr(sender, 'bot', False):
-        return
-
-    sender_id = event.sender_id
-    count = user_reply_count.get(sender_id, 0)
-    
-    # Если уже ответили 2 раза — больше не отвечаем
-    if count >= 2:
-        return
-
-    if count == 0:
-        # Сразу резервируем статус, чтобы повторные сообщения во время 60с паузы не ломали логику
-        user_reply_count[sender_id] = 1
-        await asyncio.sleep(60)
-        await event.respond(FIRST_REPLY)
-        print(f"[Автоответ 1/2 в ЛС] Отправлен пользователю {sender_id}")
-
-    elif count == 1:
-        user_reply_count[sender_id] = 2
-        await asyncio.sleep(60)
-        await event.respond(SECOND_REPLY)
-        print(f"[Автоответ 2/2 в ЛС] Отправлен пользователю {sender_id}")
-
-
-# --- УМНАЯ РАССЫЛКА ПО СЛУЧАЙНЫМ 100 ЧАТАМ ---
-async def start_broadcast_task(event):
-    global is_broadcasting
+# --- 4. РАССЫЛКА ПО ЧАТАМ ---
+async def start_broadcast_task():
+    global is_broadcasting, stop_requested
     is_broadcasting = True
+    stop_requested = False
     success_count = 0
     skipped_count = 0
     total_checked = 0
-    
+    consecutive_floods = 0
+
     try:
-        await client.send_message('me', "🚀 Начинаю подготовку умной рассылки...")
+        await client.send_message("me", "🚀 Готовлю рассылку...")
         dialogs = await client.get_dialogs()
-        
-        # Отбираем только подходящие чаты и группы
+
         valid_dialogs = []
         for dialog in dialogs:
-            if dialog.is_group or dialog.is_channel:
-                valid_dialogs.append(dialog)
-                
+            if not (dialog.is_group or dialog.is_channel):
+                continue
+            rights = getattr(dialog.entity, "default_banned_rights", None)
+            if rights and getattr(rights, "send_messages", False):
+                continue
+            valid_dialogs.append(dialog)
+
         total_found = len(valid_dialogs)
-        await client.send_message('me', f"📁 Найдено всего чатов: {total_found}. Выбираю случайную сотню...")
-        
-        # Берем случайные 100 чатов (или меньше, если их всего в базе меньше 100)
-        target_count = min(100, total_found)
+        target_count = min(60, total_found)
         selected_dialogs = random.sample(valid_dialogs, target_count)
-        
-        await client.send_message('me', f"🎯 Отобрано для текущего запуска: {target_count} чатов. Поехали!")
-        
-        for dialog in selected_dialogs:
+
+        await client.send_message(
+            "me", f"🎯 Чатов в базе: {total_found}. Выбрано: {target_count} (пауза 15–35 сек)."
+        )
+
+        for idx, dialog in enumerate(selected_dialogs, start=1):
+            if stop_requested:
+                await client.send_message("me", "🛑 Рассылка остановлена командой .stop")
+                break
+
             total_checked += 1
             try:
-                # Рандомный выбор текста для каждого чата
                 current_text = random.choice(BROADCAST_VARIANTS)
-                
                 await client.send_message(dialog.id, current_text)
                 success_count += 1
-                print(f"[Успех] Отправлено в чат: {dialog.title}")
-                
-                # Плавающая пауза от 7 до 15 секунд
-                sleep_time = random.uniform(7.0, 15.0)
-                await asyncio.sleep(sleep_time)
-                
-            except FloodWaitError as e:
-                print(f"[FloodWait] Пауза {e.seconds} сек.")
+                consecutive_floods = 0
+                print(f"[Успех {idx}/{target_count}] {dialog.title}")
+
+                extra_pause = random.uniform(25.0, 45.0) if idx % 15 == 0 else 0.0
+                await asyncio.sleep(random.uniform(15.0, 35.0) + extra_pause)
+
+            except SlowModeWaitError as e:
                 skipped_count += 1
+                if e.seconds <= 60:
+                    await asyncio.sleep(e.seconds + 2)
+
+            except FloodWaitError as e:
+                consecutive_floods += 1
+                skipped_count += 1
+                if e.seconds > 300 or consecutive_floods >= 3:
+                    await client.send_message(
+                        "me", f"⛔ Стоп из-за FloodWait ({e.seconds} сек)."
+                    )
+                    break
                 await asyncio.sleep(e.seconds + 5)
-                continue
+
             except (UserBannedInChannelError, ChatWriteForbiddenError, ChannelPrivateError):
                 skipped_count += 1
-                continue
+
             except Exception as ex:
-                print(f"[Пропуск] Ошибка: {ex}")
+                print(f"[Пропуск] {getattr(dialog, 'title', dialog.id)}: {ex}")
                 skipped_count += 1
-                continue
+
     except Exception as e:
-        print(f"[Критическая ошибка рассылки]: {e}")
+        print(f"[Критическая ошибка]: {e}")
     finally:
         is_broadcasting = False
-        # Финальный отчет
+        stop_requested = False
         await client.send_message(
-            'me',
-            f"✅ **Умная рассылка по случайным чатам завершена!**\n\n"
-            f"• Обработано чатов: {total_checked}\n"
-            f"• Успешно отправлено: {success_count}\n"
-            f"• Пропущено / Ошибки: {skipped_count}"
+            "me",
+            f"✅ **Рассылка завершена**\n"
+            f"• Проверено: {total_checked}\n"
+            f"• Успешно: {success_count}\n"
+            f"• Пропущено/ошибки: {skipped_count}",
         )
 
 
-# --- КОМАНДА .go ---
-@client.on(events.NewMessage(pattern=r'\.go'))
+# --- 5. КОМАНДЫ УПРАВЛЕНИЯ (ТОЛЬКО ОТ ТВОЕГО АККАУНТА) ---
+@client.on(events.NewMessage(outgoing=True, pattern=r"^\.go$"))
 async def run_broadcast(event):
     global is_broadcasting
     if is_broadcasting:
-        await event.reply("⚠️ Рассылка уже выполняется!")
+        await event.reply("⚠️ Рассылка уже идёт. Для остановки отправь `.stop`")
         return
-    
-    await event.reply("🚀 Запускаю рандомную рассылку по 100 чатам...")
-    asyncio.create_task(start_broadcast_task(event))
+
+    await event.reply("🚀 Запускаю рассылку...")
+    asyncio.create_task(start_broadcast_task())
 
 
-# --- ГЛАВНАЯ ТОЧКА ВХОДА ---
+@client.on(events.NewMessage(outgoing=True, pattern=r"^\.stop$"))
+async def stop_broadcast(event):
+    global stop_requested
+    if not is_broadcasting:
+        await event.reply("ℹ️ Сейчас нет активной рассылки.")
+        return
+
+    stop_requested = True
+    await event.reply("⏳ Останавливаю рассылку после текущего шага...")
+
+
+# --- 6. ЗАПУСК ---
 async def main():
     await start_web_server()
     print("Подключаемся к Telegram...")
     await client.start()
-    print("Бот успешно запущен и работает!")
+    print("Бот запущен!")
     await client.run_until_disconnected()
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     asyncio.run(main())
